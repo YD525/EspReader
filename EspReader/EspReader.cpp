@@ -24,7 +24,7 @@
 
 class EspInstance
 {
-    public:
+public:
     std::unique_ptr<ESP_HeuristicAnalysis> TextValidator;
     std::unique_ptr<CharacterTracker> CharTracker;
     std::unique_ptr<EspData> Data;
@@ -37,8 +37,8 @@ class EspInstance
 
     EspInstance()
         : TextValidator(std::make_unique<ESP_HeuristicAnalysis>()),
-          CharTracker(std::make_unique<CharacterTracker>()),
-          Filter(std::make_unique<RecordFilter>())
+        CharTracker(std::make_unique<CharacterTracker>()),
+        Filter(std::make_unique<RecordFilter>())
     {
     }
 
@@ -635,6 +635,70 @@ static int GetDescIndexByBookTitleImpl(EspInstance* Handle, int RecordOffset, in
     return Handle->Data->GetDescIndexByBookTitle(RecordOffset, DescSubOffset);
 }
 
+// --- Bulk dialogue context table ---
+
+struct C_DialContextEntry
+{
+    int32_t RecordOffset;
+    int32_t SubOffset;
+    C_DialResponseNode Head;
+    uint32_t LinkStart;
+    uint32_t LinkCount;
+};
+
+struct C_DialContextTable
+{
+    C_DialContextEntry* Entries;
+    C_DialResponseNode* Nodes;
+    uint32_t EntryCount;
+    uint32_t NodeCount;
+};
+
+static C_DialResponseNode ToCNode(const DialResponseNode& node)
+{
+    C_DialResponseNode result{};
+    result.ResponseID = node.ResponseID;
+    result.EmotionType = node.EmotionType;
+    result.RecordOffset = node.RecordOffset;
+    result.SubOffset = node.SubOffset;
+    return result;
+}
+
+static int BuildDialContextTableImpl(EspInstance* handle, C_DialContextTable* output)
+{
+    if (!output) return 0;
+    *output = {};
+    if (!handle || !handle->Data) return 0;
+
+    const DialContextTable table = handle->Data->BuildDialContextTable();
+
+    auto entries = std::make_unique<C_DialContextEntry[]>(table.Entries.size());
+    auto nodes = std::make_unique<C_DialResponseNode[]>(table.Nodes.size());
+
+    for (size_t i = 0; i < table.Entries.size(); ++i)
+    {
+        const DialContextEntry& source = table.Entries[i];
+        entries[i] = { source.RecordOffset, source.SubOffset, ToCNode(source.Head),
+            source.LinkStart, source.LinkCount };
+    }
+    for (size_t i = 0; i < table.Nodes.size(); ++i)
+        nodes[i] = ToCNode(table.Nodes[i]);
+
+    output->EntryCount = static_cast<uint32_t>(table.Entries.size());
+    output->NodeCount = static_cast<uint32_t>(table.Nodes.size());
+    output->Entries = entries.release();
+    output->Nodes = nodes.release();
+    return 1;
+}
+
+static void FreeDialContextTableImpl(C_DialContextTable* table)
+{
+    if (!table) return;
+    delete[] table->Entries;
+    delete[] table->Nodes;
+    *table = {};
+}
+
 // --- Other C API functions (unchanged) ---
 //Returns 0 if the file is not found. Returns -1 if not initialized. Returns -2 on code error. A value greater than 0 indicates success.
 static int ReadEspImpl(EspInstance* Instance, const wchar_t* EspPath)
@@ -692,7 +756,7 @@ static EspRecord** SearchBySigImpl(EspInstance* h, const char* ParentSig, const 
     std::vector<EspRecord> Matches = h->Data->SearchBySig(ParentSig, ChildSig ? ChildSig : "");
     *OutCount = static_cast<int>(Matches.size());
     if (Matches.empty()) return nullptr;
-    auto result = std::make_unique<EspRecord*[]>(static_cast<std::size_t>(*OutCount));
+    auto result = std::make_unique<EspRecord * []>(static_cast<std::size_t>(*OutCount));
     std::vector<std::unique_ptr<EspRecord>> records;
     records.reserve(static_cast<std::size_t>(*OutCount));
     for (int i = 0; i < *OutCount; ++i)
@@ -798,7 +862,7 @@ static int ModifySubRecordByOffsetImpl(EspInstance* h, int IsCell, int RecordOff
     }
 }
 
-static int ModifySubRecordImpl(EspInstance* h, int IsCell,uint32_t FormID, const char* RecordSig, const char* SubSig,
+static int ModifySubRecordImpl(EspInstance* h, int IsCell, uint32_t FormID, const char* RecordSig, const char* SubSig,
     int OccurrenceIndex, int Index, const char* NewUtf8Data)
 {
     if (!h || !h->Data) return false;
@@ -836,23 +900,23 @@ static int ModifySubRecordImpl(EspInstance* h, int IsCell,uint32_t FormID, const
                             return RESULT_ERROR;
                         }
                     }
-                }  
+                }
             }
         }
-        
+
         return RESULT_NOT_FOUND;
         };
 
-        if (IsCell == 1)
-        {
-            return modify(h->Data->CellRecords);
-        }
-        else
-        {
-            return modify(h->Data->Records);
-        }
+    if (IsCell == 1)
+    {
+        return modify(h->Data->CellRecords);
+    }
+    else
+    {
+        return modify(h->Data->Records);
+    }
 
-        return RESULT_NOT_FOUND;
+    return RESULT_NOT_FOUND;
 }
 
 // Character tracker
@@ -1075,176 +1139,176 @@ int32_t ESP_READER_CALL C_GetLastErrorUtf8(uint8_t* buffer, int32_t bufferSize) 
 
 ESP_READER_WRAP_CDECL(
     EspInstance*, C_CreateInstance, CreateInstanceImpl, nullptr, (void), ())
-ESP_READER_WRAP_VOID_CDECL(
-    C_DestroyInstance, DestroyInstanceImpl, (EspInstance* handle), (handle))
-ESP_READER_WRAP_CDECL(
-    const char*, C_GetVersion, GetVersionImpl, nullptr, (void), ())
-ESP_READER_WRAP_CDECL(
-    int32_t, C_GetVersionLength, GetVersionLengthImpl, -1, (void), ())
-ESP_READER_WRAP_CDECL(
-    int32_t, C_SetSkyrimFilter, SetSkyrimFilterImpl, -1, (EspInstance* handle), (handle))
-ESP_READER_WRAP_VOID_CDECL(
-    C_ClearFilter, ClearFilterImpl, (EspInstance* handle), (handle))
-ESP_READER_WRAP_VOID_CDECL(
-    C_Clear, ClearImpl, (EspInstance* handle), (handle))
-ESP_READER_WRAP_CDECL(
-    const char*, C_GetFieldReport, GetFieldReportImpl, nullptr, (EspInstance* handle), (handle))
-ESP_READER_WRAP_CDECL(
-    int32_t, C_GetFieldReportLength, GetFieldReportLengthImpl, -1, (EspInstance* handle), (handle))
-ESP_READER_WRAP_VOID_CDECL(
-    FreeSearchResults, FreeSearchResultsImpl, (EspRecord** records, int32_t count), (records, count))
-ESP_READER_WRAP_CDECL(
-    int32_t, C_GetRecordSig, GetRecordSigImpl, -1,
-    (EspRecord* record, uint8_t* buffer, int32_t bufferSize), (record, buffer, bufferSize))
-ESP_READER_WRAP_CDECL(
-    uint32_t, C_GetRecordFormID, GetRecordFormIdImpl, 0, (EspRecord* record), (record))
-ESP_READER_WRAP_CDECL(
-    const char*, C_GetRecordEditorID, GetRecordEditorIdImpl, nullptr, (EspRecord* record), (record))
-ESP_READER_WRAP_CDECL(
-    uint32_t, C_GetRecordFlags, GetRecordFlagsImpl, 0, (EspRecord* record), (record))
-ESP_READER_WRAP_CDECL(
-    int32_t, C_GetRecordIndex, GetRecordIndexImpl, -1, (EspRecord* record), (record))
-ESP_READER_WRAP_CDECL(
-    int32_t, C_GetSubRecordCount, GetSubRecordCountImpl, -1, (EspRecord* record), (record))
-ESP_READER_WRAP_CDECL(
-    const SubRecordData*, C_GetSubRecordData_Ptr, GetSubRecordDataPtrImpl, nullptr,
-    (EspRecord* record, int32_t index), (record, index))
-ESP_READER_WRAP_CDECL(
-    int32_t, C_SubRecordData_GetOccurrenceIndex, GetSubRecordOccurrenceIndexImpl, -1,
-    (const SubRecordData* subRecord), (subRecord))
-ESP_READER_WRAP_CDECL(
-    int32_t, C_SubRecordData_GetIndex, GetSubRecordIndexImpl, -1,
-    (const SubRecordData* subRecord), (subRecord))
+    ESP_READER_WRAP_VOID_CDECL(
+        C_DestroyInstance, DestroyInstanceImpl, (EspInstance* handle), (handle))
+    ESP_READER_WRAP_CDECL(
+        const char*, C_GetVersion, GetVersionImpl, nullptr, (void), ())
+    ESP_READER_WRAP_CDECL(
+        int32_t, C_GetVersionLength, GetVersionLengthImpl, -1, (void), ())
+    ESP_READER_WRAP_CDECL(
+        int32_t, C_SetSkyrimFilter, SetSkyrimFilterImpl, -1, (EspInstance* handle), (handle))
+    ESP_READER_WRAP_VOID_CDECL(
+        C_ClearFilter, ClearFilterImpl, (EspInstance* handle), (handle))
+    ESP_READER_WRAP_VOID_CDECL(
+        C_Clear, ClearImpl, (EspInstance* handle), (handle))
+    ESP_READER_WRAP_CDECL(
+        const char*, C_GetFieldReport, GetFieldReportImpl, nullptr, (EspInstance* handle), (handle))
+    ESP_READER_WRAP_CDECL(
+        int32_t, C_GetFieldReportLength, GetFieldReportLengthImpl, -1, (EspInstance* handle), (handle))
+    ESP_READER_WRAP_VOID_CDECL(
+        FreeSearchResults, FreeSearchResultsImpl, (EspRecord** records, int32_t count), (records, count))
+    ESP_READER_WRAP_CDECL(
+        int32_t, C_GetRecordSig, GetRecordSigImpl, -1,
+        (EspRecord* record, uint8_t* buffer, int32_t bufferSize), (record, buffer, bufferSize))
+    ESP_READER_WRAP_CDECL(
+        uint32_t, C_GetRecordFormID, GetRecordFormIdImpl, 0, (EspRecord* record), (record))
+    ESP_READER_WRAP_CDECL(
+        const char*, C_GetRecordEditorID, GetRecordEditorIdImpl, nullptr, (EspRecord* record), (record))
+    ESP_READER_WRAP_CDECL(
+        uint32_t, C_GetRecordFlags, GetRecordFlagsImpl, 0, (EspRecord* record), (record))
+    ESP_READER_WRAP_CDECL(
+        int32_t, C_GetRecordIndex, GetRecordIndexImpl, -1, (EspRecord* record), (record))
+    ESP_READER_WRAP_CDECL(
+        int32_t, C_GetSubRecordCount, GetSubRecordCountImpl, -1, (EspRecord* record), (record))
+    ESP_READER_WRAP_CDECL(
+        const SubRecordData*, C_GetSubRecordData_Ptr, GetSubRecordDataPtrImpl, nullptr,
+        (EspRecord* record, int32_t index), (record, index))
+    ESP_READER_WRAP_CDECL(
+        int32_t, C_SubRecordData_GetOccurrenceIndex, GetSubRecordOccurrenceIndexImpl, -1,
+        (const SubRecordData* subRecord), (subRecord))
+    ESP_READER_WRAP_CDECL(
+        int32_t, C_SubRecordData_GetIndex, GetSubRecordIndexImpl, -1,
+        (const SubRecordData* subRecord), (subRecord))
 
     ESP_READER_WRAP_CDECL(
-    int32_t,C_SubRecordData_GetDSDIndex,GetSubRecordDSDIndexImpl,           -1,                                 
-    (const SubRecordData* subRecord), (subRecord))
+        int32_t, C_SubRecordData_GetDSDIndex, GetSubRecordDSDIndexImpl, -1,
+        (const SubRecordData* subRecord), (subRecord))
 
-ESP_READER_WRAP_CDECL(
-    const char*, C_SubRecordData_GetSig, GetSubRecordSigImpl, nullptr,
-    (const SubRecordData* subRecord), (subRecord))
-ESP_READER_WRAP_CDECL(
-    const char*, C_SubRecordData_GetString, GetSubRecordStringImpl, nullptr,
-    (const SubRecordData* subRecord), (subRecord))
-ESP_READER_WRAP_CDECL(
-    EspReaderBool, C_SubRecordData_IsLocalized, IsSubRecordLocalizedImpl, 0,
-    (const SubRecordData* subRecord), (subRecord))
-ESP_READER_WRAP_CDECL(
-    uint32_t, C_SubRecordData_GetStringID, GetSubRecordStringIdImpl, 0,
-    (const SubRecordData* subRecord), (subRecord))
-ESP_READER_WRAP_CDECL(
-    int32_t, C_SubRecordData_GetDataSize, GetSubRecordDataSizeImpl, -1,
-    (const SubRecordData* subRecord), (subRecord))
-ESP_READER_WRAP_CDECL(
-    EspReaderBool, C_SubRecordData_GetData, GetSubRecordDataImpl, 0,
-    (const SubRecordData* subRecord, uint8_t* buffer, int32_t bufferSize),
-    (subRecord, buffer, bufferSize))
-ESP_READER_WRAP_CDECL(
-    int32_t, C_SubRecordData_GetStringUtf8, GetSubRecordStringUtf8Impl, -1,
-    (const SubRecordData* subRecord, uint8_t* buffer, int32_t bufferSize),
-    (subRecord, buffer, bufferSize))
-ESP_READER_WRAP_CDECL(
-    int32_t, C_SubRecordData_GetSigUtf8, GetSubRecordSigUtf8Impl, -1,
-    (const SubRecordData* subRecord, uint8_t* buffer, int32_t bufferSize),
-    (subRecord, buffer, bufferSize))
-ESP_READER_WRAP_CDECL(
-    int32_t, C_ModifySubRecordByOffset, ModifySubRecordByOffsetImpl, 0,
-    (EspInstance* handle, int32_t isCell, int32_t recordOffset, int32_t subOffset, const char* newUtf8Data),
-    (handle, isCell, recordOffset, subOffset, newUtf8Data))
-ESP_READER_WRAP_CDECL(
+    ESP_READER_WRAP_CDECL(
+        const char*, C_SubRecordData_GetSig, GetSubRecordSigImpl, nullptr,
+        (const SubRecordData* subRecord), (subRecord))
+    ESP_READER_WRAP_CDECL(
+        const char*, C_SubRecordData_GetString, GetSubRecordStringImpl, nullptr,
+        (const SubRecordData* subRecord), (subRecord))
+    ESP_READER_WRAP_CDECL(
+        EspReaderBool, C_SubRecordData_IsLocalized, IsSubRecordLocalizedImpl, 0,
+        (const SubRecordData* subRecord), (subRecord))
+    ESP_READER_WRAP_CDECL(
+        uint32_t, C_SubRecordData_GetStringID, GetSubRecordStringIdImpl, 0,
+        (const SubRecordData* subRecord), (subRecord))
+    ESP_READER_WRAP_CDECL(
+        int32_t, C_SubRecordData_GetDataSize, GetSubRecordDataSizeImpl, -1,
+        (const SubRecordData* subRecord), (subRecord))
+    ESP_READER_WRAP_CDECL(
+        EspReaderBool, C_SubRecordData_GetData, GetSubRecordDataImpl, 0,
+        (const SubRecordData* subRecord, uint8_t* buffer, int32_t bufferSize),
+        (subRecord, buffer, bufferSize))
+    ESP_READER_WRAP_CDECL(
+        int32_t, C_SubRecordData_GetStringUtf8, GetSubRecordStringUtf8Impl, -1,
+        (const SubRecordData* subRecord, uint8_t* buffer, int32_t bufferSize),
+        (subRecord, buffer, bufferSize))
+    ESP_READER_WRAP_CDECL(
+        int32_t, C_SubRecordData_GetSigUtf8, GetSubRecordSigUtf8Impl, -1,
+        (const SubRecordData* subRecord, uint8_t* buffer, int32_t bufferSize),
+        (subRecord, buffer, bufferSize))
+    ESP_READER_WRAP_CDECL(
+        int32_t, C_ModifySubRecordByOffset, ModifySubRecordByOffsetImpl, 0,
+        (EspInstance* handle, int32_t isCell, int32_t recordOffset, int32_t subOffset, const char* newUtf8Data),
+        (handle, isCell, recordOffset, subOffset, newUtf8Data))
+    ESP_READER_WRAP_CDECL(
         int32_t, C_ModifySubRecord, ModifySubRecordImpl, 0,
         (EspInstance* handle, int isCell, uint32_t formId, const char* recordSig, const char* subSig,
             int32_t occurrenceIndex, int32_t globalIndex, const char* newUtf8Data),
         (handle, isCell, formId, recordSig, subSig, occurrenceIndex, globalIndex, newUtf8Data))
-ESP_READER_WRAP_VOID_CDECL(
-    C_ClearCharacterTracker, ClearCharacterTrackerImpl, (EspInstance* handle), (handle))
-ESP_READER_WRAP_CDECL(
-    uint32_t, C_GetCharacterFormID, GetCharacterFormIdImpl, 0,
-    (EspInstance* handle, int32_t index), (handle, index))
-ESP_READER_WRAP_CDECL(
-    int32_t, C_GetCharacterName, GetCharacterNameImpl, -1,
-    (EspInstance* handle, int32_t index, uint8_t* buffer, int32_t bufferSize),
-    (handle, index, buffer, bufferSize))
-ESP_READER_WRAP_CDECL(
-    int32_t, C_GetCharacterEditorID, GetCharacterEditorIdImpl, -1,
-    (EspInstance* handle, int32_t index, uint8_t* buffer, int32_t bufferSize),
-    (handle, index, buffer, bufferSize))
-ESP_READER_WRAP_CDECL(
-    int32_t, C_GetCharacterVoiceType, GetCharacterVoiceTypeImpl, -1,
-    (EspInstance* handle, int32_t index, uint8_t* buffer, int32_t bufferSize),
-    (handle, index, buffer, bufferSize))
-ESP_READER_WRAP_CDECL(
-    int32_t, C_GetCharacterGender, GetCharacterGenderImpl, 0,
-    (EspInstance* handle, int32_t index), (handle, index))
-ESP_READER_WRAP_CDECL(
-    int32_t, C_GetCharacterLinkedInfoCount, GetCharacterLinkedInfoCountImpl, -1,
-    (EspInstance* handle, int32_t index), (handle, index))
-ESP_READER_WRAP_CDECL(
-    uint32_t, C_GetCharacterLinkedInfo, GetCharacterLinkedInfoImpl, 0,
-    (EspInstance* handle, int32_t index, int32_t linkIndex), (handle, index, linkIndex))
-ESP_READER_WRAP_CDECL(
-    int32_t, C_GetCharacterLinkedFactionCount, GetCharacterLinkedFactionCountImpl, -1,
-    (EspInstance* handle, int32_t index), (handle, index))
-ESP_READER_WRAP_CDECL(
-    uint32_t, C_GetCharacterLinkedFaction, GetCharacterLinkedFactionImpl, 0,
-    (EspInstance* handle, int32_t index, int32_t linkIndex), (handle, index, linkIndex))
-ESP_READER_WRAP_CDECL(
-    int32_t, C_GetCharacterLinkedRaceCount, GetCharacterLinkedRaceCountImpl, -1,
-    (EspInstance* handle, int32_t index), (handle, index))
-ESP_READER_WRAP_CDECL(
-    uint32_t, C_GetCharacterLinkedRace, GetCharacterLinkedRaceImpl, 0,
-    (EspInstance* handle, int32_t index, int32_t linkIndex), (handle, index, linkIndex))
-ESP_READER_WRAP_CDECL(
-    int32_t, C_GetCharacterLinkedVoiceTypeCount, GetCharacterLinkedVoiceTypeCountImpl, -1,
-    (EspInstance* handle, int32_t index), (handle, index))
-ESP_READER_WRAP_CDECL(
-    uint32_t, C_GetCharacterLinkedVoiceType, GetCharacterLinkedVoiceTypeImpl, 0,
-    (EspInstance* handle, int32_t index, int32_t linkIndex), (handle, index, linkIndex))
-ESP_READER_WRAP_STDCALL(
-    C_LinkDIAL, C_GetDialContext, GetDialContextImpl, C_LinkDIAL{},
-    (EspInstance* handle, int32_t recordOffset, int32_t subOffset),
-    (handle, recordOffset, subOffset))
-ESP_READER_WRAP_STDCALL(
-    C_LinkDIAL, C_GetDialContextByDial, GetDialContextByDialImpl, C_LinkDIAL{},
-    (EspInstance* handle, int32_t recordOffset), (handle, recordOffset))
-ESP_READER_WRAP_VOID_STDCALL(
-    C_FreeDialContext, FreeDialContextImpl, (C_LinkDIAL* context), (context))
-ESP_READER_WRAP_CDECL(
-    int32_t, C_GetTitleIndexByBookDesc, GetTitleIndexByBookDescImpl, -1,
-    (EspInstance* handle, int32_t recordOffset, int32_t descSubOffset),
-    (handle, recordOffset, descSubOffset))
-ESP_READER_WRAP_CDECL(
-    int32_t, C_GetDescIndexByBookTitle, GetDescIndexByBookTitleImpl, -1,
-    (EspInstance* handle, int32_t recordOffset, int32_t descSubOffset),
-    (handle, recordOffset, descSubOffset))
+    ESP_READER_WRAP_VOID_CDECL(
+        C_ClearCharacterTracker, ClearCharacterTrackerImpl, (EspInstance* handle), (handle))
+    ESP_READER_WRAP_CDECL(
+        uint32_t, C_GetCharacterFormID, GetCharacterFormIdImpl, 0,
+        (EspInstance* handle, int32_t index), (handle, index))
+    ESP_READER_WRAP_CDECL(
+        int32_t, C_GetCharacterName, GetCharacterNameImpl, -1,
+        (EspInstance* handle, int32_t index, uint8_t* buffer, int32_t bufferSize),
+        (handle, index, buffer, bufferSize))
+    ESP_READER_WRAP_CDECL(
+        int32_t, C_GetCharacterEditorID, GetCharacterEditorIdImpl, -1,
+        (EspInstance* handle, int32_t index, uint8_t* buffer, int32_t bufferSize),
+        (handle, index, buffer, bufferSize))
+    ESP_READER_WRAP_CDECL(
+        int32_t, C_GetCharacterVoiceType, GetCharacterVoiceTypeImpl, -1,
+        (EspInstance* handle, int32_t index, uint8_t* buffer, int32_t bufferSize),
+        (handle, index, buffer, bufferSize))
+    ESP_READER_WRAP_CDECL(
+        int32_t, C_GetCharacterGender, GetCharacterGenderImpl, 0,
+        (EspInstance* handle, int32_t index), (handle, index))
+    ESP_READER_WRAP_CDECL(
+        int32_t, C_GetCharacterLinkedInfoCount, GetCharacterLinkedInfoCountImpl, -1,
+        (EspInstance* handle, int32_t index), (handle, index))
+    ESP_READER_WRAP_CDECL(
+        uint32_t, C_GetCharacterLinkedInfo, GetCharacterLinkedInfoImpl, 0,
+        (EspInstance* handle, int32_t index, int32_t linkIndex), (handle, index, linkIndex))
+    ESP_READER_WRAP_CDECL(
+        int32_t, C_GetCharacterLinkedFactionCount, GetCharacterLinkedFactionCountImpl, -1,
+        (EspInstance* handle, int32_t index), (handle, index))
+    ESP_READER_WRAP_CDECL(
+        uint32_t, C_GetCharacterLinkedFaction, GetCharacterLinkedFactionImpl, 0,
+        (EspInstance* handle, int32_t index, int32_t linkIndex), (handle, index, linkIndex))
+    ESP_READER_WRAP_CDECL(
+        int32_t, C_GetCharacterLinkedRaceCount, GetCharacterLinkedRaceCountImpl, -1,
+        (EspInstance* handle, int32_t index), (handle, index))
+    ESP_READER_WRAP_CDECL(
+        uint32_t, C_GetCharacterLinkedRace, GetCharacterLinkedRaceImpl, 0,
+        (EspInstance* handle, int32_t index, int32_t linkIndex), (handle, index, linkIndex))
+    ESP_READER_WRAP_CDECL(
+        int32_t, C_GetCharacterLinkedVoiceTypeCount, GetCharacterLinkedVoiceTypeCountImpl, -1,
+        (EspInstance* handle, int32_t index), (handle, index))
+    ESP_READER_WRAP_CDECL(
+        uint32_t, C_GetCharacterLinkedVoiceType, GetCharacterLinkedVoiceTypeImpl, 0,
+        (EspInstance* handle, int32_t index, int32_t linkIndex), (handle, index, linkIndex))
+    ESP_READER_WRAP_STDCALL(
+        C_LinkDIAL, C_GetDialContext, GetDialContextImpl, C_LinkDIAL{},
+        (EspInstance* handle, int32_t recordOffset, int32_t subOffset),
+        (handle, recordOffset, subOffset))
+    ESP_READER_WRAP_STDCALL(
+        C_LinkDIAL, C_GetDialContextByDial, GetDialContextByDialImpl, C_LinkDIAL{},
+        (EspInstance* handle, int32_t recordOffset), (handle, recordOffset))
+    ESP_READER_WRAP_VOID_STDCALL(
+        C_FreeDialContext, FreeDialContextImpl, (C_LinkDIAL* context), (context))
+    ESP_READER_WRAP_CDECL(
+        int32_t, C_GetTitleIndexByBookDesc, GetTitleIndexByBookDescImpl, -1,
+        (EspInstance* handle, int32_t recordOffset, int32_t descSubOffset),
+        (handle, recordOffset, descSubOffset))
+    ESP_READER_WRAP_CDECL(
+        int32_t, C_GetDescIndexByBookTitle, GetDescIndexByBookTitleImpl, -1,
+        (EspInstance* handle, int32_t recordOffset, int32_t descSubOffset),
+        (handle, recordOffset, descSubOffset))
 
-void ESP_READER_CALL C_InitFilter(EspInstance* handle) noexcept
+    void ESP_READER_CALL C_InitFilter(EspInstance* handle) noexcept
 {
     InvokeAbi([&]()
-    {
-        if (handle == nullptr)
         {
-            SetAbiError(ESP_READER_STATUS_INVALID_ARGUMENT, "The EspReader handle is null.");
-            return;
-        }
-        InitFilterImpl(handle);
-    });
+            if (handle == nullptr)
+            {
+                SetAbiError(ESP_READER_STATUS_INVALID_ARGUMENT, "The EspReader handle is null.");
+                return;
+            }
+            InitFilterImpl(handle);
+        });
 }
 
 int32_t ESP_READER_CALL C_GetFilter(EspInstance* handle, uint8_t* buffer, int32_t bufferSize) noexcept
 {
     return InvokeAbi<int32_t>(-1, [&]()
-    {
-        if (handle == nullptr || handle->Filter == nullptr || bufferSize < 0)
         {
-            SetAbiError(ESP_READER_STATUS_INVALID_ARGUMENT, "The filter request is invalid.");
-            return -1;
-        }
-        const int32_t length = GetFilterImpl(handle, buffer, bufferSize);
-        if (buffer != nullptr && bufferSize <= length)
-            SetAbiError(ESP_READER_STATUS_BUFFER_TOO_SMALL, "The filter buffer is too small.");
-        return length;
-    });
+            if (handle == nullptr || handle->Filter == nullptr || bufferSize < 0)
+            {
+                SetAbiError(ESP_READER_STATUS_INVALID_ARGUMENT, "The filter request is invalid.");
+                return -1;
+            }
+            const int32_t length = GetFilterImpl(handle, buffer, bufferSize);
+            if (buffer != nullptr && bufferSize <= length)
+                SetAbiError(ESP_READER_STATUS_BUFFER_TOO_SMALL, "The filter buffer is too small.");
+            return length;
+        });
 }
 
 int32_t ESP_READER_CALL C_SetFilter(
@@ -1254,58 +1318,58 @@ int32_t ESP_READER_CALL C_SetFilter(
     int32_t childCount) noexcept
 {
     return InvokeAbi<int32_t>(-1, [&]()
-    {
-        if (handle == nullptr || handle->Filter == nullptr || parentSig == nullptr || childCount < 0 ||
-            (childCount > 0 && childSigs == nullptr))
         {
-            SetAbiError(ESP_READER_STATUS_INVALID_ARGUMENT, "The filter configuration is invalid.");
-            return -1;
-        }
-        for (int32_t index = 0; index < childCount; ++index)
-        {
-            if (childSigs[index] == nullptr)
+            if (handle == nullptr || handle->Filter == nullptr || parentSig == nullptr || childCount < 0 ||
+                (childCount > 0 && childSigs == nullptr))
             {
-                SetAbiError(ESP_READER_STATUS_INVALID_ARGUMENT, "A child signature is null.");
+                SetAbiError(ESP_READER_STATUS_INVALID_ARGUMENT, "The filter configuration is invalid.");
                 return -1;
             }
-        }
-        return SetFilterImpl(handle, parentSig, childSigs, childCount);
-    });
+            for (int32_t index = 0; index < childCount; ++index)
+            {
+                if (childSigs[index] == nullptr)
+                {
+                    SetAbiError(ESP_READER_STATUS_INVALID_ARGUMENT, "A child signature is null.");
+                    return -1;
+                }
+            }
+            return SetFilterImpl(handle, parentSig, childSigs, childCount);
+        });
 }
 
 int32_t ESP_READER_CALL C_ReadEsp(EspInstance* handle, const wchar_t* espPath) noexcept
 {
     return InvokeAbi<int32_t>(1, [&]()
-    {
-        if (handle == nullptr || espPath == nullptr)
         {
-            SetAbiError(ESP_READER_STATUS_INVALID_ARGUMENT, "The EspReader handle or UTF-16 path is null.");
-            return -1;
-        }
-        const int32_t result = ReadEspImpl(handle, espPath);
-        if (result != 0)
-            SetAbiError(ESP_READER_STATUS_PARSE_ERROR, "The plugin could not be opened or parsed.");
-        return result;
-    });
+            if (handle == nullptr || espPath == nullptr)
+            {
+                SetAbiError(ESP_READER_STATUS_INVALID_ARGUMENT, "The EspReader handle or UTF-16 path is null.");
+                return -1;
+            }
+            const int32_t result = ReadEspImpl(handle, espPath);
+            if (result != 0)
+                SetAbiError(ESP_READER_STATUS_PARSE_ERROR, "The plugin could not be opened or parsed.");
+            return result;
+        });
 }
 
 int32_t ESP_READER_CALL C_SaveEsp(EspInstance* handle, const char* utf8Path) noexcept
 {
     return InvokeAbi<int32_t>(0, [&]() -> int32_t
-    {
-        if (handle == nullptr || utf8Path == nullptr)
         {
-            SetAbiError(ESP_READER_STATUS_INVALID_ARGUMENT, "The EspReader handle or UTF-8 path is null.");
-            return 0;
-        }
+            if (handle == nullptr || utf8Path == nullptr)
+            {
+                SetAbiError(ESP_READER_STATUS_INVALID_ARGUMENT, "The EspReader handle or UTF-8 path is null.");
+                return 0;
+            }
 
-        const int32_t result = SaveEspImpl(handle, utf8Path);
+            const int32_t result = SaveEspImpl(handle, utf8Path);
 
-        if (result < 0)
-            SetAbiError(ESP_READER_STATUS_IO_ERROR, "The plugin could not be saved.");
+            if (result < 0)
+                SetAbiError(ESP_READER_STATUS_IO_ERROR, "The plugin could not be saved.");
 
-        return result;
-    });
+            return result;
+        });
 }
 
 EspRecord** ESP_READER_CALL C_SearchBySig(
@@ -1315,33 +1379,44 @@ EspRecord** ESP_READER_CALL C_SearchBySig(
     int32_t* outCount) noexcept
 {
     return InvokeAbi<EspRecord**>(nullptr, [&]()
-    {
-        if (outCount == nullptr)
         {
-            SetAbiError(ESP_READER_STATUS_INVALID_ARGUMENT, "The search count pointer is null.");
-            return static_cast<EspRecord**>(nullptr);
-        }
-        *outCount = 0;
-        if (handle == nullptr || parentSig == nullptr)
-        {
-            SetAbiError(ESP_READER_STATUS_INVALID_ARGUMENT, "The search handle or parent signature is null.");
-            return static_cast<EspRecord**>(nullptr);
-        }
-        return SearchBySigImpl(handle, parentSig, childSig, outCount);
-    });
+            if (outCount == nullptr)
+            {
+                SetAbiError(ESP_READER_STATUS_INVALID_ARGUMENT, "The search count pointer is null.");
+                return static_cast<EspRecord**>(nullptr);
+            }
+            *outCount = 0;
+            if (handle == nullptr || parentSig == nullptr)
+            {
+                SetAbiError(ESP_READER_STATUS_INVALID_ARGUMENT, "The search handle or parent signature is null.");
+                return static_cast<EspRecord**>(nullptr);
+            }
+            return SearchBySigImpl(handle, parentSig, childSig, outCount);
+        });
 }
 
 int32_t ESP_READER_CALL C_GetCharacterCount(EspInstance* handle) noexcept
 {
     return InvokeAbi<int32_t>(-1, [&]()
-    {
-        if (handle == nullptr)
         {
-            SetAbiError(ESP_READER_STATUS_INVALID_ARGUMENT, "The EspReader handle is null.");
-            return -1;
-        }
-        return GetCharacterCountImpl(handle);
-    });
+            if (handle == nullptr)
+            {
+                SetAbiError(ESP_READER_STATUS_INVALID_ARGUMENT, "The EspReader handle is null.");
+                return -1;
+            }
+            return GetCharacterCountImpl(handle);
+        });
+}
+
+extern "C" __declspec(dllexport) int32_t __cdecl C_BuildDialContextTable(
+    EspInstance* handle, C_DialContextTable* table) noexcept
+{
+    return InvokeAbi<int32_t>(0, [&]() -> int32_t { return BuildDialContextTableImpl(handle, table); });
+}
+
+extern "C" __declspec(dllexport) void __cdecl C_FreeDialContextTable(C_DialContextTable* table) noexcept
+{
+    InvokeAbi([&]() { FreeDialContextTableImpl(table); });
 }
 
 #undef ESP_READER_WRAP_CDECL

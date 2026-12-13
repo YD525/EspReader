@@ -11,6 +11,7 @@
 #include "CharacterTracker.h"
 
 #include <vector>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 #include <algorithm>
@@ -320,7 +321,7 @@ struct SubRecordData
 	int DSDIndex;
 	bool IsModify;
 
-	SubRecordData() : IsLocalized(false), StringID(0), OccurrenceIndex(0), Index(0),DSDIndex(-1),IsModify(false) {}
+	SubRecordData() : IsLocalized(false), StringID(0), OccurrenceIndex(0), Index(0), DSDIndex(-1), IsModify(false) {}
 
 	std::string GetString() const
 	{
@@ -367,6 +368,25 @@ class LinkDIAL
 public:
 	DialResponseNode Head;
 	std::vector<DialResponseNode> Links;
+};
+
+// ===== Bulk dialogue context table =====
+// SubOffset used by the entry of a DIAL record (INFO SubOffsets are >= -1)
+constexpr int DialTopicSubOffset = INT32_MIN;
+
+struct DialContextEntry
+{
+	int RecordOffset = 0;
+	int SubOffset = 0;
+	DialResponseNode Head;
+	uint32_t LinkStart = 0;
+	uint32_t LinkCount = 0;
+};
+
+struct DialContextTable
+{
+	std::vector<DialContextEntry> Entries;
+	std::vector<DialResponseNode> Nodes; // shared: entries with the same chain point to the same range
 };
 
 class EspRecord
@@ -986,8 +1006,8 @@ public:
 		{
 			if (Sub.IsLocalized == true)
 			{
-				if(Sub.StringID > 0)
-				SubRecords.push_back(Sub);
+				if (Sub.StringID > 0)
+					SubRecords.push_back(Sub);
 			}
 			else
 				if (CanTranslateSub(Analysis, *this, Sub))
@@ -1333,6 +1353,169 @@ public:
 		}
 	}
 
+	// Builds every INFO and DIAL context in one pass. Same chain rules as
+	// GetDialContextByIndex / GetDialContextByDialIndex, but the lookup maps are built only once.
+	DialContextTable BuildDialContextTable() const
+	{
+		DialContextTable Table;
+
+		std::unordered_map<uint32_t, size_t> InfoIdx;
+		std::unordered_map<uint32_t, size_t> DialIdx;
+		std::unordered_map<uint32_t, std::vector<size_t>> TopicInfos;
+
+		for (size_t i = 0; i < Records.size(); ++i)
+		{
+			const EspRecord& Rec = Records[i];
+			if (Rec.Sig == "INFO")
+			{
+				InfoIdx[Rec.FormID] = i;
+				auto It = InFoToDialMap.find(Rec.FormID);
+				if (It != InFoToDialMap.end())
+					TopicInfos[It->second].push_back(i);
+			}
+			else if (Rec.Sig == "DIAL")
+			{
+				DialIdx.emplace(Rec.FormID, i);
+			}
+		}
+
+		auto AppendNodes = [&](size_t Idx)
+			{
+				const EspRecord& Rec = Records[Idx];
+				if (Rec.HasDialContext)
+					Table.Nodes.insert(Table.Nodes.end(), Rec.LocalDialogues.begin(), Rec.LocalDialogues.end());
+			};
+
+		// Follow the first unvisited child until the chain ends
+		auto WalkDown = [&](size_t From, std::unordered_set<size_t>& Visited, auto&& OnRecord)
+			{
+				size_t Walk = From;
+				while (true)
+				{
+					auto It = InfoChildLinksMap.find(Walk);
+					if (It == InfoChildLinksMap.end())
+						break;
+
+					size_t Next = (size_t)-1;
+					for (size_t Child : It->second)
+					{
+						if (!Visited.count(Child))
+						{
+							Next = Child;
+							break;
+						}
+					}
+					if (Next == (size_t)-1)
+						break;
+
+					Visited.insert(Next);
+					Walk = Next;
+					OnRecord(Next);
+				}
+			};
+
+		// ----- INFO entries -----
+		std::map<std::vector<size_t>, std::pair<uint32_t, uint32_t>> Chains; // record path -> (start, count)
+		std::vector<size_t> Path;
+		std::unordered_set<size_t> Visited;
+
+		for (size_t i = 0; i < Records.size(); ++i)
+		{
+			const EspRecord& Rec = Records[i];
+			if (Rec.Sig != "INFO" || Rec.LocalDialogues.empty())
+				continue;
+
+			Path.clear();
+			Visited.clear();
+			Visited.insert(i);
+
+			// Upstream via PNAM
+			size_t Up = i;
+			while (Records[Up].PrevInfoFormID != 0)
+			{
+				auto It = InfoIdx.find(Records[Up].PrevInfoFormID);
+				if (It == InfoIdx.end() || !Visited.insert(It->second).second)
+					break;
+				Up = It->second;
+				Path.push_back(Up);
+			}
+			std::reverse(Path.begin(), Path.end());
+			Path.push_back(i);
+
+			WalkDown(i, Visited, [&](size_t Idx) { Path.push_back(Idx); });
+
+			auto Found = Chains.find(Path);
+			if (Found == Chains.end())
+			{
+				const uint32_t Start = static_cast<uint32_t>(Table.Nodes.size());
+				for (size_t Idx : Path)
+					AppendNodes(Idx);
+				const uint32_t Count = static_cast<uint32_t>(Table.Nodes.size()) - Start;
+				Found = Chains.emplace(Path, std::make_pair(Start, Count)).first;
+			}
+
+			DialContextEntry Entry;
+			Entry.RecordOffset = static_cast<int>(i);
+			Entry.Head = DialResponseNode(0, 999, -1, 0);
+
+			auto Topic = InFoToDialMap.find(Rec.FormID);
+			if (Topic != InFoToDialMap.end())
+			{
+				auto Dial = DialIdx.find(Topic->second);
+				if (Dial != DialIdx.end())
+					Entry.Head = DialResponseNode(Topic->second, 999, static_cast<int>(Dial->second), 0);
+			}
+
+			Entry.LinkStart = Found->second.first;
+			Entry.LinkCount = Found->second.second;
+
+			for (const auto& d : Rec.LocalDialogues)
+			{
+				Entry.SubOffset = d.SubOffset;
+				Table.Entries.push_back(Entry);
+			}
+		}
+
+		// ----- DIAL entries -----
+		for (size_t i = 0; i < Records.size(); ++i)
+		{
+			if (Records[i].Sig != "DIAL")
+				continue;
+
+			const uint32_t DialFormID = Records[i].FormID;
+			auto Topic = TopicInfos.find(DialFormID);
+			if (Topic == TopicInfos.end())
+				continue;
+
+			std::unordered_set<uint32_t> InTopic;
+			for (size_t Idx : Topic->second)
+				InTopic.insert(Records[Idx].FormID);
+
+			DialContextEntry Entry;
+			Entry.RecordOffset = static_cast<int>(i);
+			Entry.SubOffset = DialTopicSubOffset;
+			Entry.Head = DialResponseNode(DialFormID, 999, static_cast<int>(i), 0);
+			Entry.LinkStart = static_cast<uint32_t>(Table.Nodes.size());
+
+			Visited.clear();
+			for (size_t Root : Topic->second)
+			{
+				const uint32_t Prev = Records[Root].PrevInfoFormID;
+				if (Visited.count(Root) || (Prev != 0 && InTopic.count(Prev)))
+					continue;
+
+				Visited.insert(Root);
+				AppendNodes(Root);
+				WalkDown(Root, Visited, AppendNodes);
+			}
+
+			Entry.LinkCount = static_cast<uint32_t>(Table.Nodes.size()) - Entry.LinkStart;
+			Table.Entries.push_back(Entry);
+		}
+
+		return Table;
+	}
+
 	int GetTitleIndexByBookDesc(int RecordOffset, int DescSubOffset) const
 	{
 		try {
@@ -1519,7 +1702,7 @@ public:
 
 				auto toLower = [](unsigned char value) {
 					return static_cast<char>(std::tolower(value));
-				};
+					};
 				std::transform(LowerText.begin(), LowerText.end(), LowerText.begin(), toLower);
 				std::transform(LowerQuery.begin(), LowerQuery.end(), LowerQuery.begin(), toLower);
 
